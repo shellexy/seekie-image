@@ -171,6 +171,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._chat(json.loads(body))
         elif path.endswith("/interactions"):
             return self._gemini(json.loads(body))
+        elif path.endswith(":generateContent"):
+            return self._gemini_generate(json.loads(body))
         else:
             return self._error(404, f"Unknown path {self.path}")
 
@@ -256,7 +258,7 @@ class Handler(BaseHTTPRequestHandler):
             emit({"type": "image_generation.completed", "b64_json": base64.b64encode(final).decode()})
 
     def _gemini_size(self, response_format: dict) -> str:
-        ratio = str(response_format.get("aspect_ratio") or "")
+        ratio = str(response_format.get("aspect_ratio") or response_format.get("aspectRatio") or "")
         if ratio == "16:9":
             return "1536x864"
         if ratio == "3:2":
@@ -297,6 +299,43 @@ class Handler(BaseHTTPRequestHandler):
                     "mime_type": "image/png",
                     "data": base64.b64encode(image).decode(),
                 }],
+            }],
+        })
+
+    def _gemini_generate(self, params: dict):
+        Handler.last_params = params
+        Handler.last_bodies.append(params)
+        prompt = ""
+        refs: list[bytes] = []
+        for content in params.get("contents") or []:
+            for part in content.get("parts") or []:
+                if not isinstance(part, dict):
+                    continue
+                if isinstance(part.get("text"), str):
+                    prompt += part["text"]
+                inline = part.get("inlineData")
+                if isinstance(inline, dict) and inline.get("data"):
+                    refs.append(base64.b64decode(inline["data"]))
+        say(f"Gemini generateContent 参数 {params}，参考图 {len(refs)} 张")
+        if "[error]" in prompt:
+            return self._error(400, "Your request was rejected by the safety system.", "moderation_blocked")
+        if "[timeout]" in prompt:
+            time.sleep(self.delay)
+            return self._error(524, "")
+        config = params.get("generationConfig") or {}
+        size = self._gemini_size(config.get("imageConfig") or {})
+        time.sleep(self.delay)
+        image = paint(prompt, size, refs, "gemini-generate")
+        self._json(200, {
+            "candidates": [{
+                "content": {
+                    "parts": [{
+                        "inlineData": {
+                            "mimeType": "image/png",
+                            "data": base64.b64encode(image).decode(),
+                        },
+                    }],
+                },
             }],
         })
 

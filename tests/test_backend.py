@@ -152,6 +152,29 @@ class BackendTest(unittest.TestCase):
         self.assertTrue(any(part.get("type") == "image" for part in parts))
         self.assertEqual((message["images"][0]["w"], message["images"][0]["h"]), (1536, 864))
 
+    def test_gemini_generate_content_relay_url(self):
+        from PIL import Image
+
+        relay = f"{self.base}/v1beta/models/gemini-nano-banana-3:generateContent"
+        self.assertEqual(normalize_base_url(relay, "gemini"), relay)
+        buffer = io.BytesIO()
+        Image.new("RGB", (64, 64), "blue").save(buffer, "PNG")
+        ref = self.core.upload(buffer.getvalue())
+        message = self.generate(
+            self.provider(base_url=relay, api_mode="gemini", models=["gemini-nano-banana-3"]),
+            model="gemini-nano-banana-3", size="2048x1152", complexity="high", refs=[ref],
+        )
+        self.assertEqual(message["status"], "done", message["error"])
+        sent = mock_api.Handler.last_params
+        self.assertNotIn("model", sent)
+        parts = sent["contents"][0]["parts"]
+        self.assertEqual(parts[0]["text"], "一座山")
+        self.assertEqual(parts[1]["inlineData"]["mimeType"], "image/png")
+        config = sent["generationConfig"]
+        self.assertEqual(config["imageConfig"]["aspectRatio"], "16:9")
+        self.assertEqual(config["imageConfig"]["imageSize"], "2K")
+        self.assertEqual(config["thinkingConfig"]["thinkingLevel"], "high")
+
     def test_gemini_n_uses_multiple_requests(self):
         message = self.generate(
             self.gemini_provider(), model="gemini-nano-banana-3", n=2,

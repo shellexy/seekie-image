@@ -16,7 +16,7 @@ import os
 import re
 import threading
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -30,6 +30,9 @@ MIME_EXT = {
     "image/svg+xml": ".svg",
 }
 GEMINI_API_REVISION = "2026-05-20"
+GEMINI_GENERATE_RE = re.compile(
+    r"/models/[^/?#]+:(?:generateContent|streamGenerateContent)$", re.I,
+)
 GEMINI_ASPECT_RATIOS = {
     (1, 1): "1:1", (3, 2): "3:2", (2, 3): "2:3", (3, 4): "3:4", (4, 3): "4:3",
     (1, 4): "1:4", (4, 1): "4:1", (4, 5): "4:5", (5, 4): "5:4", (1, 8): "1:8",
@@ -171,11 +174,28 @@ def _raise_transport(exc: Exception, timeout: float) -> None:
     raise ProviderError(f"网络错误：{exc}") from exc
 
 
+def is_gemini_generate_url(url: str) -> bool:
+    """接口地址是不是完整的 Gemini generateContent 地址（常见于中转站）。
+
+    例如 https://api.openlux.ai/v1beta/models/gemini-nano-banana-3:generateContent
+    """
+    path = unquote(urlsplit(url or "").path)
+    return bool(GEMINI_GENERATE_RE.search(path))
+
+
+def _is_google_host(url: str) -> bool:
+    host = (urlsplit(url or "").hostname or "").lower()
+    return host == "googleapis.com" or host.endswith(".googleapis.com") or host.endswith(".google.com")
+
+
 def _headers(provider: dict) -> dict:
     headers = {"Accept": "application/json, text/event-stream"}
     key = provider.get("api_key")
     if key and provider.get("api_mode") == "gemini":
         headers["x-goog-api-key"] = key
+        if not _is_google_host(provider.get("base_url", "")):
+            # 中转站一般认 Authorization: Bearer；官方 Google 只认 x-goog-api-key
+            headers["Authorization"] = f"Bearer {key}"
     elif key:
         headers["Authorization"] = f"Bearer {key}"
     return headers
@@ -188,7 +208,11 @@ def list_models(provider: dict) -> list[str]:
     其它服务商沿用 OpenAI 的 {"data": [{"id": ...}]}。
     """
     mode = provider.get("api_mode")
-    url = normalize_base_url(provider.get("base_url", ""), mode) + "/models"
+    base = normalize_base_url(provider.get("base_url", ""), mode)
+    if mode == "gemini" and is_gemini_generate_url(base):
+        # 完整地址里已经带了模型和 :generateContent，拉模型列表要退回到 /models
+        base = base.split("/models/", 1)[0]
+    url = base + "/models"
     params = {"pageSize": 1000} if mode == "gemini" else None
     try:
         response = httpx.get(
@@ -312,11 +336,19 @@ class Job:
     # ---- 请求 ----
 
     async def _gemini_sources(self, client, model, prompt, size, complexity, refs, n) -> list[str]:
-        """Google Interactions API 一次只出一张（或一组图层）；要几张就同时发几次。"""
+        """Google 原生接口一次只出一张（或一组图层）；要几张就同时发几次。
+
+        官方地址走 Interactions API；如果用户填的是中转站的完整
+        .../models/xxx:generateContent 地址，则自动改用 GenerateContent 协议。
+        """
         async def once() -> list[str]:
-            return _sources_from_gemini(
-                await self._post_gemini(client, model, prompt, size, complexity, refs)
-            )
+            if is_gemini_generate_url(self.base):
+                payload = await self._post_gemini_generate(
+                    client, self.base, prompt, size, complexity, refs,
+                )
+            else:
+                payload = await self._post_gemini(client, model, prompt, size, complexity, refs)
+            return _sources_from_gemini(payload)
 
         if n == 1:
             return await once()
@@ -361,6 +393,40 @@ class Job:
             json=body,
             headers={"Api-Revision": GEMINI_API_REVISION},
         )
+
+    async def _post_gemini_generate(self, client, url, prompt, size, complexity, refs) -> dict:
+        """POST .../models/{model}:generateContent，给只暴露这个地址的中转站用。"""
+        parts: list[dict] = [{"text": prompt}]
+        for path in refs:
+            data = path.read_bytes()
+            mime = sniff_mime(data) or "image/png"
+            parts.append({
+                "inlineData": {
+                    "mimeType": mime,
+                    "data": base64.b64encode(data).decode(),
+                },
+            })
+
+        image_config: dict = {}
+        aspect_ratio = _gemini_aspect_ratio(size)
+        image_size = _gemini_image_size(size)
+        if aspect_ratio:
+            image_config["aspectRatio"] = aspect_ratio
+        if image_size:
+            image_config["imageSize"] = image_size
+
+        generation_config: dict = {"responseModalities": ["TEXT", "IMAGE"]}
+        if image_config:
+            generation_config["imageConfig"] = image_config
+        if complexity and complexity != "default":
+            generation_config["thinkingConfig"] = {"thinkingLevel": complexity}
+
+        body: dict = {
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": generation_config,
+        }
+        body.update(self.provider.get("extra") or {})
+        return await self._send(client, url, json=body)
 
     async def _post_images(self, client, model, prompt, size, quality, complexity, refs, n,
                            image_format=None, frame_count=0, frame_duration_ms=0) -> dict:

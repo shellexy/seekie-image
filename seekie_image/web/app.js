@@ -1364,7 +1364,7 @@ function openSettings() {
       modeHelp.textContent = p.api_mode === 'chat'
         ? '部分中转站把绘图模型挂在对话接口上。这种方式只发送提示词和参考图，比例、质量、复杂度不会作为参数发送；一次多张会同时发出多次请求。'
         : p.api_mode === 'gemini'
-          ? '走 Google Gemini 的 /v1beta/interactions，适用于 gemini-nano-banana-3（Nano Banana 3）等模型。比例会转成 aspect_ratio，尺寸会转成 image_size；一次多张会同时发出多次请求。'
+          ? '官方地址走 /v1beta/interactions；如果中转站给的是完整的 .../models/...:generateContent 地址，直接粘进去，会自动改用 GenerateContent。适用于 gemini-nano-banana-3（Nano Banana 3）等模型。'
           : '走 /images/generations，带参考图时走 /images/edits。gpt-image 系列用这个。';
       streamField.hidden = p.api_mode !== 'images';
       baseInput.placeholder = p.api_mode === 'gemini'
