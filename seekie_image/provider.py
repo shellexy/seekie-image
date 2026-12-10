@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 import os
 import re
 import threading
@@ -19,7 +20,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-ENDPOINT_SUFFIXES = ("/images/generations", "/images/edits", "/chat/completions", "/models")
+ENDPOINT_SUFFIXES = ("/images/generations", "/images/edits", "/chat/completions", "/interactions", "/models")
 _NO_PROXY_SEP = re.compile(r"[,\s]+")
 MIME_EXT = {
     "image/png": ".png",
@@ -27,6 +28,12 @@ MIME_EXT = {
     "image/webp": ".webp",
     "image/gif": ".gif",
     "image/svg+xml": ".svg",
+}
+GEMINI_API_REVISION = "2026-05-20"
+GEMINI_ASPECT_RATIOS = {
+    (1, 1): "1:1", (3, 2): "3:2", (2, 3): "2:3", (3, 4): "3:4", (4, 3): "4:3",
+    (1, 4): "1:4", (4, 1): "4:1", (4, 5): "4:5", (5, 4): "5:4", (1, 8): "1:8",
+    (8, 1): "8:1", (9, 16): "9:16", (16, 9): "16:9", (21, 9): "21:9",
 }
 GATEWAY_TIMEOUT_HINT = (
     "中转站在图片生成完之前就断开了。可以降低质量或复杂度；"
@@ -76,14 +83,15 @@ def clean_no_proxy() -> None:
 clean_no_proxy()
 
 
-def normalize_base_url(url: str) -> str:
+def normalize_base_url(url: str, api_mode: str | None = None) -> str:
     """把用户填的地址整理成 API 根地址。
 
     https://host                      -> https://host/v1
     https://host/v1/                  -> https://host/v1
     https://host/v1/images/generations-> https://host/v1
     https://host/api/v3               -> 原样（已带版本号）
-    https://host/custom#              -> https://host/custom（以 # 结尾表示不要自动补 /v1）
+    https://host/custom#              -> https://host/custom（以 # 结尾表示不要自动补版本）
+    Google Gemini 模式只填域名时补 /v1beta，而不是 /v1。
     """
     url = (url or "").strip()
     if not url:
@@ -98,7 +106,7 @@ def normalize_base_url(url: str) -> str:
             url = url[: -len(suffix)]
             break
     if not re.search(r"/v\d+[a-z0-9]*(/|$)", urlsplit(url).path):
-        url += "/v1"
+        url += "/v1beta" if api_mode == "gemini" else "/v1"
     return url
 
 
@@ -165,22 +173,42 @@ def _raise_transport(exc: Exception, timeout: float) -> None:
 
 def _headers(provider: dict) -> dict:
     headers = {"Accept": "application/json, text/event-stream"}
-    if provider.get("api_key"):
-        headers["Authorization"] = f"Bearer {provider['api_key']}"
+    key = provider.get("api_key")
+    if key and provider.get("api_mode") == "gemini":
+        headers["x-goog-api-key"] = key
+    elif key:
+        headers["Authorization"] = f"Bearer {key}"
     return headers
 
 
 def list_models(provider: dict) -> list[str]:
-    """GET /models，用来在设置里测试连通性并挑模型。"""
-    url = normalize_base_url(provider.get("base_url", "")) + "/models"
+    """GET /models，用来在设置里测试连通性并挑模型。
+
+    Google Gemini 的模型列表在 {"models": [{"name": "models/..."}]} 里，
+    其它服务商沿用 OpenAI 的 {"data": [{"id": ...}]}。
+    """
+    mode = provider.get("api_mode")
+    url = normalize_base_url(provider.get("base_url", ""), mode) + "/models"
+    params = {"pageSize": 1000} if mode == "gemini" else None
     try:
-        response = httpx.get(url, headers=_headers(provider), timeout=20, follow_redirects=True)
+        response = httpx.get(
+            url, headers=_headers(provider), params=params, timeout=20, follow_redirects=True,
+        )
     except httpx.HTTPError as exc:
         _raise_transport(exc, 20)
     if response.status_code >= 400:
         raise ProviderError(_error_text(response.status_code, response.content))
     try:
-        items = response.json().get("data", [])
+        payload = response.json()
+        if mode == "gemini":
+            items = payload.get("models") or payload.get("data") or []
+            names = {
+                str(item["name"]).removeprefix("models/")
+                for item in items
+                if isinstance(item, dict) and item.get("name")
+            }
+            return sorted(names)
+        items = payload.get("data", [])
         return sorted({str(item["id"]) for item in items if item.get("id")})
     except (ValueError, AttributeError, TypeError, KeyError) as exc:
         raise ProviderError("接口通了，但返回的不是模型列表") from exc
@@ -196,7 +224,7 @@ class Job:
     def __init__(self, provider: dict):
         self.provider = provider
         self.timeout = float(provider.get("timeout") or 300)
-        self.base = normalize_base_url(provider.get("base_url", ""))
+        self.base = normalize_base_url(provider.get("base_url", ""), provider.get("api_mode"))
         self._cancelled = threading.Event()
         self._lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -251,8 +279,13 @@ class Job:
             timeout=httpx.Timeout(self.timeout, connect=20),
             follow_redirects=True,
         ) as client:
-            if self.provider.get("api_mode") == "chat":
+            mode = self.provider.get("api_mode")
+            if mode == "chat":
                 sources = await self._chat_sources(client, model, prompt, refs, n)
+            elif mode == "gemini":
+                sources = await self._gemini_sources(
+                    client, model, prompt, size, complexity, refs, n,
+                )
             else:
                 payload = await self._post_images(
                     client, model, prompt, size, quality, complexity, refs, n,
@@ -277,6 +310,57 @@ class Job:
         return sources
 
     # ---- 请求 ----
+
+    async def _gemini_sources(self, client, model, prompt, size, complexity, refs, n) -> list[str]:
+        """Google Interactions API 一次只出一张（或一组图层）；要几张就同时发几次。"""
+        async def once() -> list[str]:
+            return _sources_from_gemini(
+                await self._post_gemini(client, model, prompt, size, complexity, refs)
+            )
+
+        if n == 1:
+            return await once()
+        results = await asyncio.gather(*(once() for _ in range(n)), return_exceptions=True)
+        sources = [source for result in results if isinstance(result, list) for source in result]
+        failures = [result for result in results if isinstance(result, BaseException)]
+        if not sources:
+            raise failures[0]
+        return sources
+
+    async def _post_gemini(self, client, model, prompt, size, complexity, refs) -> dict:
+        """POST /v1beta/interactions：Nano Banana 3 等 Gemini 原生图片接口。"""
+        parts: list[dict] = [{"type": "text", "text": prompt}]
+        for path in refs:
+            data = path.read_bytes()
+            mime = sniff_mime(data) or "image/png"
+            parts.append({
+                "type": "image",
+                "mime_type": mime,
+                "data": base64.b64encode(data).decode(),
+            })
+
+        body: dict = {
+            "model": re.sub(r"^models/", "", model),
+            "input": parts,
+        }
+        response_format: dict = {"type": "image", "mime_type": "image/png"}
+        aspect_ratio = _gemini_aspect_ratio(size)
+        image_size = _gemini_image_size(size)
+        if aspect_ratio:
+            response_format["aspect_ratio"] = aspect_ratio
+        if image_size:
+            response_format["image_size"] = image_size
+        body["response_format"] = response_format
+        if complexity and complexity != "default":
+            body["generation_config"] = {"thinking_level": complexity}
+        body.update(self.provider.get("extra") or {})
+
+        return await self._send(
+            client,
+            self.base + "/interactions",
+            json=body,
+            headers={"Api-Revision": GEMINI_API_REVISION},
+        )
 
     async def _post_images(self, client, model, prompt, size, quality, complexity, refs, n,
                            image_format=None, frame_count=0, frame_duration_ms=0) -> dict:
@@ -435,6 +519,86 @@ class Job:
 
 
 # ---- 从响应里找图片 ----
+
+def _gemini_aspect_ratio(size: str) -> str | None:
+    match = re.fullmatch(r"(\d{2,5})x(\d{2,5})", size or "")
+    if not match:
+        return None
+    width, height = int(match.group(1)), int(match.group(2))
+    divisor = math.gcd(width, height)
+    return GEMINI_ASPECT_RATIOS.get((width // divisor, height // divisor))
+
+
+def _gemini_image_size(size: str) -> str | None:
+    match = re.fullmatch(r"(\d{2,5})x(\d{2,5})", size or "")
+    if not match:
+        return None
+    longest = max(int(match.group(1)), int(match.group(2)))
+    if longest <= 1536:
+        return "1K"
+    if longest <= 3072:
+        return "2K"
+    if longest <= 6144:
+        return "4K"
+    return "8K"
+
+
+def _sources_from_gemini(payload: dict) -> list[str]:
+    """从 Interactions API 的 steps[].content[] 里找图片；也兼容 GenerateContent 的 parts。"""
+    sources: list[str] = []
+    texts: list[str] = []
+
+    def take(item) -> None:
+        if not isinstance(item, dict):
+            return
+        if isinstance(item.get("text"), str):
+            texts.append(item["text"])
+        for key in ("inlineData", "inline_data"):
+            inline = item.get(key)
+            if isinstance(inline, dict):
+                data = inline.get("data")
+                if isinstance(data, str) and data:
+                    sources.append(data)
+        data = item.get("data")
+        if isinstance(data, str) and data and (
+            item.get("type") == "image" or item.get("mime_type") or item.get("mimeType")
+            or not item.get("text")
+        ):
+            sources.append(data)
+        image = item.get("image")
+        if isinstance(image, dict):
+            take(image)
+        parts = item.get("parts")
+        if isinstance(parts, list):
+            for part in parts:
+                take(part)
+
+    steps = payload.get("steps") if isinstance(payload, dict) else None
+    for step in steps or []:
+        if not isinstance(step, dict):
+            continue
+        content = step.get("content")
+        if isinstance(content, list):
+            for item in content:
+                take(item)
+        elif isinstance(content, dict):
+            take(content)
+    output_image = payload.get("output_image") if isinstance(payload, dict) else None
+    if isinstance(output_image, str):
+        sources.append(output_image)
+    else:
+        take(output_image)
+    for candidate in (payload.get("candidates") if isinstance(payload, dict) else None) or []:
+        if isinstance(candidate, dict):
+            take(candidate.get("content"))
+    if not sources:
+        excerpt = " ".join(texts).strip().replace("\n", " ")[:200]
+        raise ProviderError(
+            "Google 接口返回成功，但里面没有图片"
+            + ("，它的回复是：" + excerpt if excerpt else "。")
+        )
+    return list(dict.fromkeys(sources))
+
 
 def _sources_from_images(payload: dict) -> list[str]:
     items = payload.get("data") if isinstance(payload, dict) else None

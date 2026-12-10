@@ -60,11 +60,15 @@ class Request:
 
 def _resolve(core: Core, req: Request) -> dict:
     data = req.json()
+    mode = data.get("api_mode")
     try:
-        base = normalize_base_url(str(data.get("base_url") or ""))
+        base = normalize_base_url(str(data.get("base_url") or ""), mode)
     except ProviderError:
         return {"url": None}
-    path = "/chat/completions" if data.get("api_mode") == "chat" else "/images/generations"
+    path = {
+        "chat": "/chat/completions",
+        "gemini": "/interactions",
+    }.get(mode, "/images/generations")
     return {"url": base + path}
 
 

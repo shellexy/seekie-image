@@ -15,6 +15,7 @@
     请求体带 "stream": true -> 以 SSE 返回：先是越来越清楚的 partial_image，再是 completed；
                                "partial_images" 控制每张图有几张中间图（0–3，不写按 2）
     请求体带 "response_format": "url" -> 返回图片链接而不是 b64_json
+    POST /v1beta/interactions     -> 按 Google Gemini Interactions API 的 steps 形状返回图片
 """
 
 from __future__ import annotations
@@ -37,7 +38,10 @@ def say(text: str) -> None:
     print(f"[mock] {text}", flush=True)
 
 
-MODELS = ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2", "gpt-4o", "text-embedding-3-small"]
+MODELS = [
+    "gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3-pro-image",
+    "gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2", "gpt-4o", "text-embedding-3-small",
+]
 PALETTES = [
     ((84, 160, 232), (232, 244, 255), (255, 214, 120), [(120, 170, 220), (70, 120, 190), (38, 70, 130)]),
     ((255, 170, 120), (255, 232, 200), (255, 244, 220), [(214, 120, 130), (150, 80, 120), (80, 50, 96)]),
@@ -105,6 +109,7 @@ class Handler(BaseHTTPRequestHandler):
     delay = 2.0
     hosted: dict[str, bytes] = {}  # 以 url 形式返回的图片
     last_params: dict = {}  # 最近一次绘图请求的参数，测试里用来看发出去的是什么
+    last_bodies: list[dict] = []  # Gemini 一次多张会发多次请求，测试里用来数请求
 
     def log_message(self, fmt, *args):
         say(fmt % args)
@@ -121,15 +126,19 @@ class Handler(BaseHTTPRequestHandler):
         self._json(status, {"error": {"message": message, "type": code, "code": code}})
 
     def _authorized(self) -> bool:
-        key = (self.headers.get("Authorization") or "").removeprefix("Bearer ").strip()
+        key = (
+            self.headers.get("x-goog-api-key")
+            or (self.headers.get("Authorization") or "").removeprefix("Bearer ")
+        ).strip()
         if key == "bad":
             self._error(401, "Incorrect API key provided.", "invalid_api_key")
             return False
         return True
 
     def do_GET(self):
-        if self.path.startswith("/hosted/"):
-            image = self.hosted.get(self.path.rsplit("/", 1)[-1])
+        route = self.path.split("?", 1)[0]
+        if route.startswith("/hosted/"):
+            image = self.hosted.get(route.rsplit("/", 1)[-1])
             if image is None:
                 return self._error(404, "Image expired")
             self.send_response(200)
@@ -140,7 +149,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._authorized():
             return
-        if self.path.rstrip("/").endswith("/models"):
+        if route.rstrip("/").endswith("/models"):
+            if self.headers.get("x-goog-api-key") is not None:
+                return self._json(200, {"models": [{"name": f"models/{m}"} for m in MODELS]})
             return self._json(200, {"object": "list", "data": [{"id": m, "object": "model"} for m in MODELS]})
         self._error(404, f"Unknown path {self.path}")
 
@@ -158,6 +169,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(400, "Missing required parameter: 'image'.")
         elif path.endswith("/chat/completions"):
             return self._chat(json.loads(body))
+        elif path.endswith("/interactions"):
+            return self._gemini(json.loads(body))
         else:
             return self._error(404, f"Unknown path {self.path}")
 
@@ -241,6 +254,51 @@ class Handler(BaseHTTPRequestHandler):
         time.sleep(self.delay / steps)
         for final in finals:
             emit({"type": "image_generation.completed", "b64_json": base64.b64encode(final).decode()})
+
+    def _gemini_size(self, response_format: dict) -> str:
+        ratio = str(response_format.get("aspect_ratio") or "")
+        if ratio == "16:9":
+            return "1536x864"
+        if ratio == "3:2":
+            return "1536x1024"
+        if ratio == "2:3":
+            return "1024x1536"
+        if ratio == "9:16":
+            return "864x1536"
+        return "1024x1024"
+
+    def _gemini(self, params: dict):
+        Handler.last_params = params
+        Handler.last_bodies.append(params)
+        prompt = ""
+        refs: list[bytes] = []
+        for part in params.get("input") or []:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "text":
+                prompt += str(part.get("text") or "")
+            elif part.get("type") == "image" and part.get("data"):
+                refs.append(base64.b64decode(part["data"]))
+        say(f"Gemini 参数 {params}，参考图 {len(refs)} 张")
+        if "[error]" in prompt:
+            return self._error(400, "Your request was rejected by the safety system.", "moderation_blocked")
+        if "[timeout]" in prompt:
+            time.sleep(self.delay)
+            return self._error(524, "")
+        size = self._gemini_size(params.get("response_format") or {})
+        time.sleep(self.delay)
+        image = paint(prompt, size, refs, "gemini")
+        self._json(200, {
+            "id": "mock-interaction",
+            "steps": [{
+                "type": "model_output",
+                "content": [{
+                    "type": "image",
+                    "mime_type": "image/png",
+                    "data": base64.b64encode(image).decode(),
+                }],
+            }],
+        })
 
     def _chat(self, params: dict):
         content = params["messages"][-1]["content"]

@@ -80,7 +80,12 @@ class Core:
             raise ApiError(400, "配置格式不对")
         try:
             for provider in providers:
-                normalize_base_url(str((provider or {}).get("base_url", "")))
+                raw = provider or {}
+                mode = str(raw.get("api_mode") or "images")
+                normalize_base_url(
+                    str(raw.get("base_url", "")),
+                    mode if mode in cfg.API_MODES else "images",
+                )
             self.config.set_providers(providers)
         except (ValueError, ProviderError) as exc:
             raise ApiError(400, str(exc)) from exc

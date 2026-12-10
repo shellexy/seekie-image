@@ -1331,13 +1331,22 @@ function openSettings() {
     const showResolved = () => {
       clearTimeout(resolveTimer);
       resolveTimer = setTimeout(async () => {
-        if (!p.base_url.trim()) return resolved.replaceChildren('只填域名会自动补上 /v1；以 # 结尾则原样使用，不做补全。');
+        if (!p.base_url.trim()) return resolved.replaceChildren(
+          p.api_mode === 'gemini'
+            ? '只填域名会自动补上 /v1beta；以 # 结尾则原样使用，不做补全。'
+            : '只填域名会自动补上 /v1；以 # 结尾则原样使用，不做补全。',
+        );
         try {
           const { url } = await api('POST', 'api/providers/resolve', { base_url: p.base_url, api_mode: p.api_mode });
           if (draft[active] === p && url) resolved.replaceChildren('实际请求地址：', h('code', null, url));
         } catch { /* 预览失败不影响填写 */ }
       }, 200);
     };
+
+    const baseInput = h('input', {
+      type: 'text', value: p.base_url, placeholder: 'https://api.example.com', spellcheck: 'false', autocomplete: 'off',
+      oninput: bind('base_url', () => { renderTabsOnly(); showResolved(); }),
+    });
 
     const keyInput = h('input', { type: 'password', value: p.api_key, placeholder: 'sk-…', autocomplete: 'off', spellcheck: 'false', oninput: bind('api_key') });
     const keyToggle = h('button', {
@@ -1354,8 +1363,14 @@ function openSettings() {
     const showModeHelp = () => {
       modeHelp.textContent = p.api_mode === 'chat'
         ? '部分中转站把绘图模型挂在对话接口上。这种方式只发送提示词和参考图，比例、质量、复杂度不会作为参数发送；一次多张会同时发出多次请求。'
-        : '走 /images/generations，带参考图时走 /images/edits。gpt-image 系列用这个。';
-      streamField.hidden = p.api_mode === 'chat';
+        : p.api_mode === 'gemini'
+          ? '走 Google Gemini 的 /v1beta/interactions，适用于 gemini-nano-banana-3（Nano Banana 3）等模型。比例会转成 aspect_ratio，尺寸会转成 image_size；一次多张会同时发出多次请求。'
+          : '走 /images/generations，带参考图时走 /images/edits。gpt-image 系列用这个。';
+      streamField.hidden = p.api_mode !== 'images';
+      baseInput.placeholder = p.api_mode === 'gemini'
+        ? 'https://generativelanguage.googleapis.com/v1beta'
+        : 'https://api.example.com';
+      keyInput.placeholder = p.api_mode === 'gemini' ? 'AIza…' : 'sk-…';
     };
     const streamField = h('div', { class: 'field' },
       h('label', { class: 'check' },
@@ -1364,11 +1379,19 @@ function openSettings() {
       h('p', { class: 'help' }, '请求里会带上 ', h('code', null, '"stream": true, "partial_images": 2'),
         '，生成过程中能看到画面由模糊变清楚。中转站不认识这两个参数时会自动去掉重发；按官方计费，每张预览图多算 100 个图片输出 token。'));
     const modes = h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': '接口类型' },
-      [['images', 'Images API'], ['chat', 'Chat Completions']].map(([value, label]) =>
+      [['images', 'Images API'], ['chat', 'Chat Completions'], ['gemini', 'Google Gemini']].map(([value, label]) =>
         h('label', null,
           h('input', {
             type: 'radio', name: 'api-mode', value, checked: p.api_mode === value,
-            onchange: () => { p.api_mode = value; showModeHelp(); showResolved(); },
+            onchange: () => {
+              p.api_mode = value;
+              if (value === 'gemini' && !p.base_url.trim()) {
+                p.base_url = 'https://generativelanguage.googleapis.com/v1beta';
+                baseInput.value = p.base_url;
+              }
+              showModeHelp();
+              showResolved();
+            },
           }), label)));
 
     // 模型：手填，或者从 /models 拉回来点选
@@ -1383,7 +1406,9 @@ function openSettings() {
         probeButton.textContent = '获取中…';
         probeHelp.className = 'help';
         try {
-          const { models } = await api('POST', 'api/providers/probe', { base_url: p.base_url, api_key: p.api_key });
+          const { models } = await api('POST', 'api/providers/probe', {
+            base_url: p.base_url, api_key: p.api_key, api_mode: p.api_mode,
+          });
           if (draft[active] !== p) return;
           showFetchedModels(models);
         } catch (error) {
@@ -1433,10 +1458,7 @@ function openSettings() {
 
     form.replaceChildren(
       field('名称', h('input', { type: 'text', value: p.name, placeholder: '比如：我的中转站', oninput: bind('name', renderTabsOnly) })),
-      field('接口地址', h('input', {
-        type: 'text', value: p.base_url, placeholder: 'https://api.example.com', spellcheck: 'false', autocomplete: 'off',
-        oninput: bind('base_url', () => { renderTabsOnly(); showResolved(); }),
-      }), resolved),
+      field('接口地址', baseInput, resolved),
       field('API Key', h('div', { class: 'field-row' }, keyInput, keyToggle),
         h('p', { class: 'help' }, '以明文保存在本机的数据目录里，不会发送到接口地址以外的地方。')),
       h('div', { class: 'field' }, h('span', { class: 'label' }, '接口类型'), modes, modeHelp),
@@ -1498,7 +1520,7 @@ function openSettings() {
         id: p.id, name: label, base_url: p.base_url.trim(), api_key: p.api_key.trim(), api_mode: p.api_mode,
         models: p.modelsText.split(/[\n,]/).map((s) => s.trim()).filter(Boolean),
         extra: p.extraText.trim() ? JSON.parse(p.extraText) : {},
-        stream: p.api_mode !== 'chat' && Boolean(p.stream),
+        stream: p.api_mode === 'images' && Boolean(p.stream),
         timeout: Number(p.timeout) || state.defaults.timeout,
       });
     }

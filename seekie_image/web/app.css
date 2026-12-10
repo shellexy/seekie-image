@@ -336,7 +336,7 @@ input::placeholder, textarea.input::placeholder { color: #8a8ea8; }
 .settings-foot { display: flex; align-items: center; gap: 10px; padding: 14px 20px; border-top: 1px solid #eceaf6; }
 .settings-foot .form-error { flex: 1; margin: 0; color: #a61e24; font-size: 13.5px; }
 
-.segmented { display: inline-flex; padding: 3px; border-radius: 12px; background: #eceaf7; width: fit-content; }
+.segmented { display: inline-flex; flex-wrap: wrap; padding: 3px; border-radius: 12px; background: #eceaf7; width: fit-content; }
 .segmented label { position: relative; padding: 6px 14px; border-radius: 9px; font-size: 14px; cursor: pointer; }
 .segmented input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
 .segmented label:has(input:checked) { background: #fff; box-shadow: 0 1px 2px rgba(40, 40, 90, .14); font-weight: 600; }

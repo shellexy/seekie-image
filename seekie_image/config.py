@@ -93,7 +93,7 @@ OPTIONS = {
     "formats": FORMATS,
 }
 
-API_MODES = ("images", "chat")
+API_MODES = ("images", "chat", "gemini")
 DEFAULT_MODELS = ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"]
 DEFAULT_TIMEOUT = 300
 

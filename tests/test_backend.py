@@ -62,6 +62,7 @@ class BackendTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(self.core.close)
         mock_api.Handler.last_params = {}
+        mock_api.Handler.last_bodies = []
 
     def provider(self, **overrides) -> str:
         provider = {"name": "mock", "base_url": self.base, "api_key": "k", "models": ["m"], **overrides}
@@ -95,6 +96,76 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(normalize_base_url("https://a.b/v1/images/generations"), "https://a.b/v1")
         self.assertEqual(normalize_base_url("https://a.b/api/v3/"), "https://a.b/api/v3")
         self.assertEqual(normalize_base_url("https://a.b/raw#"), "https://a.b/raw")
+
+    def gemini_provider(self, **overrides) -> str:
+        return self.provider(
+            api_mode="gemini", models=["gemini-nano-banana-3"], **overrides,
+        )
+
+    def test_gemini_base_url(self):
+        self.assertEqual(
+            normalize_base_url("generativelanguage.googleapis.com", "gemini"),
+            "https://generativelanguage.googleapis.com/v1beta",
+        )
+        self.assertEqual(
+            normalize_base_url("https://a.b/v1beta/interactions", "gemini"),
+            "https://a.b/v1beta",
+        )
+
+    def test_gemini_probe_models(self):
+        result = self.core.probe({
+            "base_url": self.base, "api_key": "k", "api_mode": "gemini",
+        })
+        self.assertIn("gemini-nano-banana-3", result["models"])
+
+    def test_gemini_generate_and_params(self):
+        message = self.generate(
+            self.gemini_provider(), model="gemini-nano-banana-3",
+            size="1536x864", complexity="low",
+        )
+        self.assertEqual(message["status"], "done", message["error"])
+        sent = mock_api.Handler.last_params
+        self.assertEqual(sent["model"], "gemini-nano-banana-3")
+        self.assertEqual(sent["response_format"]["type"], "image")
+        self.assertEqual(sent["response_format"]["aspect_ratio"], "16:9")
+        self.assertEqual(sent["response_format"]["image_size"], "1K")
+        self.assertEqual(sent["generation_config"]["thinking_level"], "low")
+        self.assertNotIn("quality", sent)
+        note = next(self.core.images_dir.glob("*.txt")).read_text("utf-8")
+        self.assertIn("模型：gemini-nano-banana-3", note)
+
+    def test_gemini_2k_aspect_and_reference(self):
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (64, 64), "red").save(buffer, "PNG")
+        ref = self.core.upload(buffer.getvalue())
+        message = self.generate(
+            self.gemini_provider(), model="gemini-nano-banana-3",
+            size="2048x1152", refs=[ref],
+        )
+        self.assertEqual(message["status"], "done", message["error"])
+        sent = mock_api.Handler.last_params
+        self.assertEqual(sent["response_format"]["aspect_ratio"], "16:9")
+        self.assertEqual(sent["response_format"]["image_size"], "2K")
+        parts = sent["input"]
+        self.assertTrue(any(part.get("type") == "image" for part in parts))
+        self.assertEqual((message["images"][0]["w"], message["images"][0]["h"]), (1536, 864))
+
+    def test_gemini_n_uses_multiple_requests(self):
+        message = self.generate(
+            self.gemini_provider(), model="gemini-nano-banana-3", n=2,
+        )
+        self.assertEqual(message["status"], "done", message["error"])
+        self.assertEqual(len(message["images"]), 2)
+        self.assertEqual(len(mock_api.Handler.last_bodies), 2)
+
+    def test_gemini_error(self):
+        message = self.generate(
+            self.gemini_provider(), model="gemini-nano-banana-3", prompt="[error]",
+        )
+        self.assertEqual(message["status"], "error")
+        self.assertIn("safety", message["error"])
 
     def test_generate_and_params(self):
         message = self.generate(self.provider(), size="1024x1536", quality="high", complexity="low")

@@ -2,7 +2,7 @@
 
 [![Version](https://img.shields.io/github/v/release/shellexy/seekie-image?label=version&style=flat-square)](https://github.com/shellexy/seekie-image/releases) [![Build](https://github.com/shellexy/seekie-image/actions/workflows/build.yml/badge.svg)](https://github.com/shellexy/seekie-image/actions/workflows/build.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE) ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey?style=flat-square)
 
-接 OpenAI 兼容绘图接口（官方接口，或 new-api / one-api 一类中转站）的桌面小工具。
+接 OpenAI 兼容绘图接口（官方接口、Google Gemini 原生接口，或 new-api / one-api 一类中转站）的桌面小工具。
 Python 后端 + pywebview 窗口，界面是原生 HTML/CSS/JS，没有构建步骤。
 
 ## 截图
@@ -218,6 +218,10 @@ python main.py
 * **接口类型**：
   * `Images API`：走 `/images/generations`，带参考图时走 `/images/edits`。gpt-image 系列用这个。
   * `Chat Completions`：给那些把绘图模型挂在对话接口上的中转站用。只发送提示词和参考图。
+  * `Google Gemini`：走 Google 原生的 `/v1beta/interactions`，用于 `gemini-nano-banana-3`（Nano Banana 3）等模型。
+    接口地址填 `https://generativelanguage.googleapis.com/v1beta`（只填域名会自动补 `/v1beta`），
+    API Key 用 Google AI Studio 的 Gemini API Key；模型名填 `gemini-nano-banana-3`。
+    选这个类型时如果地址还是空的，会自动填上官方地址。
 * **模型**：每行一个，可以点「从接口获取」从 `/models` 里挑。
 * **额外参数（JSON）**：合并进每次请求体，并覆盖界面上的同名选项。比如
   `{"output_format": "webp"}`、`{"background": "transparent"}`。
@@ -239,6 +243,10 @@ python main.py
 
 比例菜单里另有 5 个 2K 预设：`2048x2048`、`2016x1344`、`1344x2016`、`2048x1152`、`1152x2048`，
 宽高都是 16 的倍数，主要给 gpt-image 2.5 / 2.6 用；其它模型是否接受以服务商为准。
+
+`Google Gemini` 模式下，比例会转成 Interactions API 的 `response_format.aspect_ratio`
+和 `image_size`（1K / 2K / 4K / 8K），复杂度会转成 `generation_config.thinking_level`；
+质量不会发送，一次多张会同时发多次请求。Nano Banana 3 的输出默认是 PNG，支持参考图和多轮编辑。
 
 `xhigh`、`max` 和 `complexity` 是 gpt-image-2.6 才有的，发给旧模型会被接口拒绝。
 
@@ -338,7 +346,7 @@ bash packaging/linux/build-deb.sh
 # Windows：先 PyInstaller，再用 Inno Setup 6 打包
 pip install . pyinstaller
 pyinstaller --noconfirm --clean packaging/pyinstaller/seekie-image.spec
-ISCC.exe /DMyAppVersion=0.4.2 packaging\windows\seekie-image.iss
+ISCC.exe /DMyAppVersion=0.4.4 packaging\windows\seekie-image.iss
 ```
 
 产物都在 `dist/` 里。`.deb` 是 `Architecture: all` 的纯 Python 包，使用系统的
