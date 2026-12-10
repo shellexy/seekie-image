@@ -16,7 +16,7 @@ import os
 import re
 import threading
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
@@ -183,7 +183,32 @@ def is_gemini_generate_url(url: str) -> bool:
     return bool(GEMINI_GENERATE_RE.search(path))
 
 
-def _is_google_host(url: str) -> bool:
+def gemini_uses_generate(url: str) -> bool:
+    """非 Google 官方地址一律按中转站处理，走 GenerateContent。
+
+    Google 官方根地址仍走 Interactions；如果官方地址本身就是完整的
+    :generateContent 地址，也尊重用户填的地址。
+    """
+    return is_gemini_generate_url(url) or not is_google_host(url)
+
+
+def gemini_generate_url(url: str, model: str) -> str:
+    """根据根地址或完整地址得到 GenerateContent 请求地址。
+
+    https://api.openlux.ai/ + gemini-nano-banana-2.1
+      -> https://api.openlux.ai/v1beta/models/gemini-nano-banana-2.1:generateContent
+    已经带 :generateContent 的完整地址原样返回。
+    """
+    base = normalize_base_url(url, "gemini")
+    if is_gemini_generate_url(base):
+        return base
+    model = re.sub(r"^models/", "", str(model or "").strip())
+    if not model:
+        raise ProviderError("还没有填模型名")
+    return f"{base.rstrip('/')}/models/{quote(model, safe='')}:generateContent"
+
+
+def is_google_host(url: str) -> bool:
     host = (urlsplit(url or "").hostname or "").lower()
     return host == "googleapis.com" or host.endswith(".googleapis.com") or host.endswith(".google.com")
 
@@ -193,7 +218,7 @@ def _headers(provider: dict) -> dict:
     key = provider.get("api_key")
     if key and provider.get("api_mode") == "gemini":
         headers["x-goog-api-key"] = key
-        if not _is_google_host(provider.get("base_url", "")):
+        if not is_google_host(provider.get("base_url", "")):
             # 中转站一般认 Authorization: Bearer；官方 Google 只认 x-goog-api-key
             headers["Authorization"] = f"Bearer {key}"
     elif key:
@@ -342,9 +367,10 @@ class Job:
         .../models/xxx:generateContent 地址，则自动改用 GenerateContent 协议。
         """
         async def once() -> list[str]:
-            if is_gemini_generate_url(self.base):
+            if gemini_uses_generate(self.base):
                 payload = await self._post_gemini_generate(
-                    client, self.base, prompt, size, complexity, refs,
+                    client, gemini_generate_url(self.base, model),
+                    prompt, size, complexity, refs,
                 )
             else:
                 payload = await self._post_gemini(client, model, prompt, size, complexity, refs)

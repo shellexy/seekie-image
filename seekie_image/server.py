@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from .core import MAX_UPLOAD, ApiError, Core
-from .provider import ProviderError, is_gemini_generate_url, normalize_base_url
+from .provider import ProviderError, gemini_uses_generate, is_gemini_generate_url, normalize_base_url
 
 log = logging.getLogger("seekie_image")
 # 不用 mimetypes 模块：Windows 上它会读注册表，.js 可能被认成 text/plain，页面就起不来了
@@ -65,12 +65,13 @@ def _resolve(core: Core, req: Request) -> dict:
         base = normalize_base_url(str(data.get("base_url") or ""), mode)
     except ProviderError:
         return {"url": None}
-    if mode == "gemini" and is_gemini_generate_url(base):
-        return {"url": base}
-    path = {
-        "chat": "/chat/completions",
-        "gemini": "/interactions",
-    }.get(mode, "/images/generations")
+    if mode == "gemini":
+        if is_gemini_generate_url(base):
+            return {"url": base}
+        if gemini_uses_generate(base):
+            return {"url": f"{base.rstrip('/')}/models/{{model}}:generateContent"}
+        return {"url": base + "/interactions"}
+    path = "/chat/completions" if mode == "chat" else "/images/generations"
     return {"url": base + path}
 
 

@@ -24,7 +24,7 @@ import mock_api  # noqa: E402
 from seekie_image import app, clipboard, config, desktop, provider  # noqa: E402
 from seekie_image.core import ApiError, Core  # noqa: E402
 from seekie_image.instance import InstanceLock, activate  # noqa: E402
-from seekie_image.provider import normalize_base_url  # noqa: E402
+from seekie_image.provider import gemini_generate_url, normalize_base_url  # noqa: E402
 from seekie_image.server import Server  # noqa: E402
 
 
@@ -63,6 +63,7 @@ class BackendTest(unittest.TestCase):
         self.addCleanup(self.core.close)
         mock_api.Handler.last_params = {}
         mock_api.Handler.last_bodies = []
+        mock_api.Handler.last_path = ""
 
     def provider(self, **overrides) -> str:
         provider = {"name": "mock", "base_url": self.base, "api_key": "k", "models": ["m"], **overrides}
@@ -111,6 +112,11 @@ class BackendTest(unittest.TestCase):
             normalize_base_url("https://a.b/v1beta/interactions", "gemini"),
             "https://a.b/v1beta",
         )
+        for root in ("https://api.openlux.ai/", "https://api.openlux.ai/v1beta/"):
+            self.assertEqual(
+                gemini_generate_url(root, "gemini-nano-banana-2.1"),
+                "https://api.openlux.ai/v1beta/models/gemini-nano-banana-2.1:generateContent",
+            )
 
     def test_gemini_probe_models(self):
         result = self.core.probe({
@@ -125,11 +131,12 @@ class BackendTest(unittest.TestCase):
         )
         self.assertEqual(message["status"], "done", message["error"])
         sent = mock_api.Handler.last_params
-        self.assertEqual(sent["model"], "gemini-nano-banana-3")
-        self.assertEqual(sent["response_format"]["type"], "image")
-        self.assertEqual(sent["response_format"]["aspect_ratio"], "16:9")
-        self.assertEqual(sent["response_format"]["image_size"], "1K")
-        self.assertEqual(sent["generation_config"]["thinking_level"], "low")
+        self.assertNotIn("model", sent)
+        self.assertEqual(sent["contents"][0]["parts"][0]["text"], "一座山")
+        config = sent["generationConfig"]
+        self.assertEqual(config["imageConfig"]["aspectRatio"], "16:9")
+        self.assertEqual(config["imageConfig"]["imageSize"], "1K")
+        self.assertEqual(config["thinkingConfig"]["thinkingLevel"], "low")
         self.assertNotIn("quality", sent)
         note = next(self.core.images_dir.glob("*.txt")).read_text("utf-8")
         self.assertIn("模型：gemini-nano-banana-3", note)
@@ -146,10 +153,11 @@ class BackendTest(unittest.TestCase):
         )
         self.assertEqual(message["status"], "done", message["error"])
         sent = mock_api.Handler.last_params
-        self.assertEqual(sent["response_format"]["aspect_ratio"], "16:9")
-        self.assertEqual(sent["response_format"]["image_size"], "2K")
-        parts = sent["input"]
-        self.assertTrue(any(part.get("type") == "image" for part in parts))
+        config = sent["generationConfig"]
+        self.assertEqual(config["imageConfig"]["aspectRatio"], "16:9")
+        self.assertEqual(config["imageConfig"]["imageSize"], "2K")
+        parts = sent["contents"][0]["parts"]
+        self.assertTrue(any(part.get("inlineData") for part in parts))
         self.assertEqual((message["images"][0]["w"], message["images"][0]["h"]), (1536, 864))
 
     def test_gemini_generate_content_relay_url(self):
@@ -174,6 +182,31 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(config["imageConfig"]["aspectRatio"], "16:9")
         self.assertEqual(config["imageConfig"]["imageSize"], "2K")
         self.assertEqual(config["thinkingConfig"]["thinkingLevel"], "high")
+
+    def test_gemini_official_uses_interactions(self):
+        with mock.patch("seekie_image.provider.is_google_host", return_value=True):
+            message = self.generate(
+                self.gemini_provider(), model="gemini-nano-banana-3",
+                size="1536x864", complexity="low",
+            )
+        self.assertEqual(message["status"], "done", message["error"])
+        sent = mock_api.Handler.last_params
+        self.assertEqual(sent["model"], "gemini-nano-banana-3")
+        self.assertEqual(sent["response_format"]["aspect_ratio"], "16:9")
+        self.assertEqual(sent["response_format"]["image_size"], "1K")
+        self.assertEqual(sent["generation_config"]["thinking_level"], "low")
+
+    def test_gemini_relay_root_other_model(self):
+        message = self.generate(
+            self.gemini_provider(), model="gemini-nano-banana-2.1", size="1024x1024",
+        )
+        self.assertEqual(message["status"], "done", message["error"])
+        self.assertTrue(
+            mock_api.Handler.last_path.endswith(
+                "/v1beta/models/gemini-nano-banana-2.1:generateContent"
+            ),
+            mock_api.Handler.last_path,
+        )
 
     def test_gemini_n_uses_multiple_requests(self):
         message = self.generate(

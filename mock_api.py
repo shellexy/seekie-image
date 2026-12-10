@@ -110,6 +110,7 @@ class Handler(BaseHTTPRequestHandler):
     hosted: dict[str, bytes] = {}  # 以 url 形式返回的图片
     last_params: dict = {}  # 最近一次绘图请求的参数，测试里用来看发出去的是什么
     last_bodies: list[dict] = []  # Gemini 一次多张会发多次请求，测试里用来数请求
+    last_path: str = ""  # 最近一次 Gemini GenerateContent 请求的路径
 
     def log_message(self, fmt, *args):
         say(fmt % args)
@@ -305,6 +306,7 @@ class Handler(BaseHTTPRequestHandler):
     def _gemini_generate(self, params: dict):
         Handler.last_params = params
         Handler.last_bodies.append(params)
+        Handler.last_path = self.path
         prompt = ""
         refs: list[bytes] = []
         for content in params.get("contents") or []:

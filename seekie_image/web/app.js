@@ -1364,7 +1364,7 @@ function openSettings() {
       modeHelp.textContent = p.api_mode === 'chat'
         ? '部分中转站把绘图模型挂在对话接口上。这种方式只发送提示词和参考图，比例、质量、复杂度不会作为参数发送；一次多张会同时发出多次请求。'
         : p.api_mode === 'gemini'
-          ? '官方地址走 /v1beta/interactions；如果中转站给的是完整的 .../models/...:generateContent 地址，直接粘进去，会自动改用 GenerateContent。适用于 gemini-nano-banana-3（Nano Banana 3）等模型。'
+          ? '官方 Google 地址走 /v1beta/interactions；非 Google 地址按中转站处理：只填 https://api.openlux.ai/ 或 .../v1beta/ 时，会按模型自动拼 /v1beta/models/<模型>:generateContent；也可以直接填完整地址。其他 banana 模型填对应模型名即可。'
           : '走 /images/generations，带参考图时走 /images/edits。gpt-image 系列用这个。';
       streamField.hidden = p.api_mode !== 'images';
       baseInput.placeholder = p.api_mode === 'gemini'

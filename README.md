@@ -218,14 +218,21 @@ python main.py
 * **接口类型**：
   * `Images API`：走 `/images/generations`，带参考图时走 `/images/edits`。gpt-image 系列用这个。
   * `Chat Completions`：给那些把绘图模型挂在对话接口上的中转站用。只发送提示词和参考图。
-  * `Google Gemini`：用于 `gemini-nano-banana-3`（Nano Banana 3）等模型。
-    * 官方地址填 `https://generativelanguage.googleapis.com/v1beta`（只填域名会自动补 `/v1beta`），
-      走 `/v1beta/interactions`；API Key 用 Google AI Studio 的 Gemini API Key。
-    * 中转站如果只暴露完整的 GenerateContent 地址，就把完整地址原样填进去，例如
-      `https://api.openlux.ai/v1beta/models/gemini-nano-banana-3:generateContent`。
-      程序会自动改用 GenerateContent 协议，不需要再拼接 `/interactions`；非 Google 域名默认用
-      `Authorization: Bearer`，官方 Google 用 `x-goog-api-key`。
-    * 模型名填 `gemini-nano-banana-3`（完整地址里已经带模型时也照样填，方便记录）。
+  * `Google Gemini`：用于 `gemini-nano-banana-3`（Nano Banana 3）、`gemini-nano-banana-2.1`、
+    `gemini-3-pro-image` 等模型。
+    * **Google 官方地址**填 `https://generativelanguage.googleapis.com/v1beta`（只填域名会自动补
+      `/v1beta`），走 `/v1beta/interactions`；API Key 用 Google AI Studio 的 Gemini API Key。
+    * **非 Google 地址一律按中转站处理**，走 GenerateContent：
+      - 接口地址只填 `https://api.openlux.ai/` 或 `https://api.openlux.ai/v1beta/` 都可以；
+        程序会按模型自动拼成
+        `https://api.openlux.ai/v1beta/models/<模型名>:generateContent`。
+      - 也可以直接填完整地址，例如
+        `https://api.openlux.ai/v1beta/models/gemini-nano-banana-3:generateContent`，
+        程序会原样使用。
+      - 换模型只需要改「模型」里的名字，比如 `gemini-nano-banana-2.1`、`gemini-3-pro-image`。
+    * 非 Google 域名默认用 `Authorization: Bearer`（同时带上 `x-goog-api-key` 兼容部分中转站），
+      官方 Google 用 `x-goog-api-key`。
+    * 模型名按中转站文档填；完整地址里已经带模型时，模型输入框也照样填，方便记录和切换。
     * 选这个类型时如果地址还是空的，会自动填上官方地址。
 * **模型**：每行一个，可以点「从接口获取」从 `/models` 里挑。
 * **额外参数（JSON）**：合并进每次请求体，并覆盖界面上的同名选项。比如
