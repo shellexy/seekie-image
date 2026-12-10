@@ -130,6 +130,7 @@ class BackendTest(unittest.TestCase):
             size="1536x864", complexity="low",
         )
         self.assertEqual(message["status"], "done", message["error"])
+        self.assertEqual(message["params"]["format"], "gemini-png")
         sent = mock_api.Handler.last_params
         self.assertNotIn("model", sent)
         self.assertEqual(sent["contents"][0]["parts"][0]["text"], "一座山")
@@ -207,6 +208,81 @@ class BackendTest(unittest.TestCase):
             ),
             mock_api.Handler.last_path,
         )
+
+    def test_gemini_transparent_png(self):
+        message = self.generate(
+            self.gemini_provider(), model="gemini-nano-banana-3",
+            format="gemini-transparent", size="1024x1024",
+        )
+        self.assertEqual(message["status"], "done", message["error"])
+        self.assertEqual(message["params"]["format"], "gemini-transparent")
+        image_config = mock_api.Handler.last_params["generationConfig"]["imageConfig"]
+        self.assertEqual(image_config["background"], "TRANSPARENT")
+        self.assertEqual(image_config["imageOutputOptions"]["mimeType"], "image/png")
+        note = next(self.core.images_dir.glob("*.txt")).read_text("utf-8")
+        self.assertIn("格式：透明 PNG", note)
+
+    def test_gemini_layer_decomposition(self):
+        from PIL import Image
+
+        with self.assertRaises(ApiError):
+            self.core.generate({
+                "provider_id": self.gemini_provider(), "model": "gemini-nano-banana-3",
+                "prompt": "拆图层", "format": "gemini-layers",
+            })
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (64, 64), "green").save(buffer, "PNG")
+        ref = self.core.upload(buffer.getvalue())
+        message = self.generate(
+            self.gemini_provider(), model="gemini-nano-banana-3",
+            format="gemini-layers", refs=[ref], size="1024x1024", complexity="high",
+        )
+        self.assertEqual(message["status"], "done", message["error"])
+        self.assertEqual(len(message["images"]), 3)
+        sent = mock_api.Handler.last_params
+        prompt = sent["contents"][0]["parts"][0]["text"]
+        self.assertIn("full-canvas registered layers", prompt)
+        image_config = sent["generationConfig"]["imageConfig"]
+        self.assertNotIn("background", image_config)
+        self.assertEqual(image_config["imageOutputOptions"]["mimeType"], "image/png")
+        note = next(self.core.images_dir.glob("*.txt")).read_text("utf-8")
+        self.assertIn("图层：按 3–6 个全画布 PNG 图层返回", note)
+
+    def test_gemini_layered_svg(self):
+        message = self.generate(
+            self.gemini_provider(), model="gemini-nano-banana-3",
+            format="gemini-svg", size="1024x1024",
+        )
+        self.assertEqual(message["status"], "done", message["error"])
+        files = {image["file"] for image in message["images"]}
+        self.assertTrue(any(name.endswith(".svg") for name in files), files)
+        self.assertTrue(any(name.endswith(".png") for name in files), files)
+        image_config = mock_api.Handler.last_params["generationConfig"]["imageConfig"]
+        self.assertEqual(image_config["task"], "SVG_LAYERING")
+        note = next(self.core.images_dir.glob("*.txt")).read_text("utf-8")
+        self.assertIn("输出：分层 SVG + PNG 预览", note)
+
+    def test_gemini_interactions_advanced_formats(self):
+        with mock.patch("seekie_image.provider.is_google_host", return_value=True):
+            transparent = self.generate(
+                self.gemini_provider(), model="gemini-nano-banana-3",
+                format="gemini-transparent", size="1024x1024",
+            )
+        self.assertEqual(transparent["status"], "done", transparent["error"])
+        sent = mock_api.Handler.last_params
+        self.assertEqual(sent["response_format"]["background"], "transparent")
+        self.assertEqual(sent["response_format"]["mime_type"], "image/png")
+
+        with mock.patch("seekie_image.provider.is_google_host", return_value=True):
+            svg = self.generate(
+                self.gemini_provider(), model="gemini-nano-banana-3",
+                format="gemini-svg", size="1024x1024",
+            )
+        self.assertEqual(svg["status"], "done", svg["error"])
+        sent = mock_api.Handler.last_params
+        self.assertEqual(sent["generation_config"]["image_config"]["task"], "svg_layering")
+        self.assertNotIn("mime_type", sent["response_format"])
 
     def test_gemini_n_uses_multiple_requests(self):
         message = self.generate(

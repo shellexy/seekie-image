@@ -333,7 +333,7 @@ class Job:
                 sources = await self._chat_sources(client, model, prompt, refs, n)
             elif mode == "gemini":
                 sources = await self._gemini_sources(
-                    client, model, prompt, size, complexity, refs, n,
+                    client, model, prompt, size, complexity, refs, n, image_format,
                 )
             else:
                 payload = await self._post_images(
@@ -360,7 +360,9 @@ class Job:
 
     # ---- 请求 ----
 
-    async def _gemini_sources(self, client, model, prompt, size, complexity, refs, n) -> list[str]:
+    async def _gemini_sources(
+        self, client, model, prompt, size, complexity, refs, n, image_format=None,
+    ) -> list[str]:
         """Google 原生接口一次只出一张（或一组图层）；要几张就同时发几次。
 
         官方地址走 Interactions API；如果用户填的是中转站的完整
@@ -370,10 +372,12 @@ class Job:
             if gemini_uses_generate(self.base):
                 payload = await self._post_gemini_generate(
                     client, gemini_generate_url(self.base, model),
-                    prompt, size, complexity, refs,
+                    prompt, size, complexity, refs, image_format,
                 )
             else:
-                payload = await self._post_gemini(client, model, prompt, size, complexity, refs)
+                payload = await self._post_gemini(
+                    client, model, prompt, size, complexity, refs, image_format,
+                )
             return _sources_from_gemini(payload)
 
         if n == 1:
@@ -385,7 +389,9 @@ class Job:
             raise failures[0]
         return sources
 
-    async def _post_gemini(self, client, model, prompt, size, complexity, refs) -> dict:
+    async def _post_gemini(
+        self, client, model, prompt, size, complexity, refs, image_format=None,
+    ) -> dict:
         """POST /v1beta/interactions：Nano Banana 3 等 Gemini 原生图片接口。"""
         parts: list[dict] = [{"type": "text", "text": prompt}]
         for path in refs:
@@ -401,7 +407,15 @@ class Job:
             "model": re.sub(r"^models/", "", model),
             "input": parts,
         }
-        response_format: dict = {"type": "image", "mime_type": "image/png"}
+        mode = str((image_format or {}).get("mode") or "png")
+        response_format: dict = {"type": "image"}
+        if mode != "svg":
+            response_format["mime_type"] = "image/png"
+        if mode == "transparent":
+            response_format["background"] = "transparent"
+        elif mode == "png":
+            response_format["background"] = "opaque"
+        # layers 不设置 background；按官方文档让底层背景保持不透明
         aspect_ratio = _gemini_aspect_ratio(size)
         image_size = _gemini_image_size(size)
         if aspect_ratio:
@@ -409,8 +423,15 @@ class Job:
         if image_size:
             response_format["image_size"] = image_size
         body["response_format"] = response_format
+
+        generation_config: dict = {}
+        if mode == "svg":
+            generation_config["image_config"] = {"task": "svg_layering"}
+            body["response_modalities"] = ["text", "image"]
         if complexity and complexity != "default":
-            body["generation_config"] = {"thinking_level": complexity}
+            generation_config["thinking_level"] = complexity
+        if generation_config:
+            body["generation_config"] = generation_config
         body.update(self.provider.get("extra") or {})
 
         return await self._send(
@@ -420,7 +441,9 @@ class Job:
             headers={"Api-Revision": GEMINI_API_REVISION},
         )
 
-    async def _post_gemini_generate(self, client, url, prompt, size, complexity, refs) -> dict:
+    async def _post_gemini_generate(
+        self, client, url, prompt, size, complexity, refs, image_format=None,
+    ) -> dict:
         """POST .../models/{model}:generateContent，给只暴露这个地址的中转站用。"""
         parts: list[dict] = [{"text": prompt}]
         for path in refs:
@@ -433,6 +456,7 @@ class Job:
                 },
             })
 
+        mode = str((image_format or {}).get("mode") or "png")
         image_config: dict = {}
         aspect_ratio = _gemini_aspect_ratio(size)
         image_size = _gemini_image_size(size)
@@ -440,6 +464,17 @@ class Job:
             image_config["aspectRatio"] = aspect_ratio
         if image_size:
             image_config["imageSize"] = image_size
+        if mode == "transparent":
+            image_config["background"] = "TRANSPARENT"
+            image_config["imageOutputOptions"] = {"mimeType": "image/png"}
+        elif mode == "png":
+            image_config["background"] = "OPAQUE"
+            image_config["imageOutputOptions"] = {"mimeType": "image/png"}
+        elif mode == "layers":
+            # 图层分解不要强制透明背景，否则底层背景也会变透明
+            image_config["imageOutputOptions"] = {"mimeType": "image/png"}
+        elif mode == "svg":
+            image_config["task"] = "SVG_LAYERING"
 
         generation_config: dict = {"responseModalities": ["TEXT", "IMAGE"]}
         if image_config:

@@ -160,7 +160,21 @@ const els = {
 
 const provider = (id) => state.providers.find((p) => p.id === id);
 const option = (group, id) => state.options[group].find((o) => o.id === id);
-const modelSupportsFormat = (model) => /gpt-image/i.test(model || '');
+function formatFamily(pick = state.pick) {
+  const p = provider(pick.provider_id);
+  if (p && p.api_mode === 'gemini') return 'gemini';
+  if (p && p.api_mode === 'images' && /gpt-image/i.test(pick.model || '')) return 'gpt';
+  return null;
+}
+
+function formatsFor(pick = state.pick) {
+  const family = formatFamily(pick);
+  return (state.options.formats || []).filter((f) => f.family === family);
+}
+
+function formatOptionFor(pick = state.pick, id = pick.format) {
+  return formatsFor(pick).find((f) => f.id === id) || null;
+}
 const currentSession = () => state.sessions.find((s) => s.id === state.currentId) || null;
 let lastWindowTitle = '';
 
@@ -190,8 +204,11 @@ function fixPick() {
     state.pick.provider_id = fallback ? fallback.id : null;
     state.pick.model = fallback ? fallback.models[0] : null;
   }
-  // 旧配置里没有格式字段；值坏了也回落到默认，免得选项按钮显示空白
-  if (!(state.options.formats || []).some((f) => f.id === state.pick.format)) state.pick.format = 'png';
+  // 旧配置里没有格式字段；值坏了、或者换了服务商类型时回落到当前类型的默认
+  const formats = formatsFor(state.pick);
+  if (!formats.some((f) => f.id === state.pick.format)) {
+    state.pick.format = formats[0]?.id || 'png';
+  }
   const frames = Number(state.pick.frame_count);
   state.pick.frame_count = Number.isInteger(frames) ? Math.min(16, Math.max(1, frames)) : 9;
   const duration = Number(state.pick.frame_duration_ms);
@@ -674,12 +691,10 @@ function metaLine(message) {
     const known = p[key] && p[key] !== skip && option(group, p[key]);
     if (known) parts.push(key === 'complexity' ? known.short : known.label);
   }
-  if (modelSupportsFormat(p.model) && p.format) {
-    const known = state.options.formats && option('formats', p.format);
-    if (known) {
-      parts.push(known.label);
-      if (known.frames) parts.push(`${p.frame_count || 9} 帧 / ${p.frame_duration_ms || 200} ms`);
-    }
+  const format = formatOptionFor({ provider_id: p.provider_id, model: p.model }, p.format);
+  if (format) {
+    parts.push(format.label);
+    if (format.frames) parts.push(`${p.frame_count || 9} 帧 / ${p.frame_duration_ms || 200} ms`);
   }
   if (p.n > 1) parts.push(`${p.n} 张`);
   if (message.status === 'done' && message.finished_at) {
@@ -1053,10 +1068,13 @@ function renderPickers() {
   const complexity = option('complexities', pick.complexity) || state.options.complexities[0];
   const knownSize = option('sizes', pick.size);
   const count = Number(pick.n) > 1 ? Number(pick.n) : 1;
-  const formats = state.options.formats || [];
-  const format = option('formats', pick.format) || formats[0];
-  const formatPill = modelSupportsFormat(pick.model) && format ? pill({
-    iconName: 'image', label: format.short, set: format.id !== 'png',
+  const formats = formatsFor(pick);
+  if (!formats.some((f) => f.id === pick.format)) {
+    pick.format = formats[0]?.id || 'png';
+  }
+  const format = formats.find((f) => f.id === pick.format) || formats[0];
+  const formatPill = format ? pill({
+    iconName: 'image', label: format.short, set: !['png', 'gemini-png'].includes(format.id),
     ariaLabel: `格式：${format.label}${format.frames ? `，${pick.frame_count} 帧，每帧 ${pick.frame_duration_ms} 毫秒` : ''}`,
     items: () => formats.map((item) => ({
       label: item.label,

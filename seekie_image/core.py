@@ -284,9 +284,13 @@ class Core:
         lines.append(f"比例：{shown('sizes', 'size', 'auto')}")
         lines.append(f"质量：{shown('qualities', 'quality', 'auto')}")
         lines.append(f"复杂度：{shown('complexities', 'complexity', 'default')}")
-        if cfg.supports_format(params["model"]):
+        if provider.get("api_mode") == "gemini" or cfg.supports_format(params["model"]):
             fmt = cfg.format_option(params.get("format") or cfg.DEFAULT_LAST["format"])
             lines.append(f"格式：{fmt['label']}")
+            if fmt.get("mode") == "layers":
+                lines.append("图层：按 3–6 个全画布 PNG 图层返回")
+            elif fmt.get("mode") == "svg":
+                lines.append("输出：分层 SVG + PNG 预览")
             if fmt.get("frames"):
                 count = params.get("frame_count") or cfg.DEFAULT_FRAME_COUNT
                 duration = params.get("frame_duration_ms") or cfg.DEFAULT_FRAME_DURATION_MS
@@ -431,6 +435,13 @@ class Core:
         except (TypeError, ValueError):
             count = 1
         fmt = cfg.format_option(str(payload.get("format") or cfg.DEFAULT_LAST["format"]))
+        if provider.get("api_mode") == "gemini":
+            if fmt.get("family") != "gemini":
+                fmt = cfg.GEMINI_FORMATS[0]
+            if fmt.get("mode") == "layers" and not refs:
+                raise ApiError(400, "图层分解需要一张参考图：先上传要拆分的图片")
+        elif fmt.get("family") != "gpt":
+            fmt = cfg.FORMATS[0]
         try:
             frame_count = int(payload.get("frame_count") or cfg.DEFAULT_FRAME_COUNT)
         except (TypeError, ValueError):
@@ -481,8 +492,12 @@ class Core:
         if style:
             prompt = f"{prompt}\n\n画面风格：{style}"
         image_format = None
-        if cfg.supports_format(params["model"]):
+        if provider.get("api_mode") == "gemini":
             image_format = cfg.format_option(params.get("format") or cfg.DEFAULT_LAST["format"])
+        elif cfg.supports_format(params["model"]):
+            image_format = cfg.format_option(params.get("format") or cfg.DEFAULT_LAST["format"])
+        if image_format and image_format.get("mode") == "layers":
+            prompt = f"{prompt}\n\n{cfg.LAYER_DECOMPOSITION_PROMPT}"
         try:
             results = job.run(
                 model=params["model"],

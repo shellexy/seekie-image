@@ -290,18 +290,36 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(524, "")
         size = self._gemini_size(params.get("response_format") or {})
         time.sleep(self.delay)
-        image = paint(prompt, size, refs, "gemini")
+        content = self._gemini_content(
+            prompt, size, refs,
+            (params.get("generation_config") or {}).get("image_config") or {},
+        )
         self._json(200, {
             "id": "mock-interaction",
-            "steps": [{
-                "type": "model_output",
-                "content": [{
-                    "type": "image",
-                    "mime_type": "image/png",
-                    "data": base64.b64encode(image).decode(),
-                }],
-            }],
+            "steps": [{"type": "model_output", "content": content}],
         })
+
+    def _gemini_content(self, prompt: str, size: str, refs: list[bytes], image_config: dict) -> list[dict]:
+        task = str(image_config.get("task") or "").lower()
+        if task == "svg_layering" or "full-canvas registered layers" in prompt:
+            if task == "svg_layering":
+                svg = (
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200">'
+                    '<rect width="100%" height="100%" fill="#eef"/>'
+                    '<text x="20" y="100">mock layered svg</text></svg>'
+                ).encode()
+                png = paint(prompt, size, refs, "svg preview")
+                return [
+                    {"type": "image", "mime_type": "image/svg+xml", "data": base64.b64encode(svg).decode()},
+                    {"type": "image", "mime_type": "image/png", "data": base64.b64encode(png).decode()},
+                ]
+            return [
+                {"type": "image", "mime_type": "image/png",
+                 "data": base64.b64encode(paint(prompt, size, refs, f"layer {index}")).decode()}
+                for index in range(3)
+            ]
+        image = paint(prompt, size, refs, "gemini")
+        return [{"type": "image", "mime_type": "image/png", "data": base64.b64encode(image).decode()}]
 
     def _gemini_generate(self, params: dict):
         Handler.last_params = params
@@ -325,18 +343,17 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(self.delay)
             return self._error(524, "")
         config = params.get("generationConfig") or {}
-        size = self._gemini_size(config.get("imageConfig") or {})
+        image_config = config.get("imageConfig") or {}
+        size = self._gemini_size(image_config)
         time.sleep(self.delay)
-        image = paint(prompt, size, refs, "gemini-generate")
+        content = self._gemini_content(prompt, size, refs, image_config)
         self._json(200, {
             "candidates": [{
                 "content": {
-                    "parts": [{
-                        "inlineData": {
-                            "mimeType": "image/png",
-                            "data": base64.b64encode(image).decode(),
-                        },
-                    }],
+                    "parts": [
+                        {"inlineData": {"mimeType": item["mime_type"], "data": item["data"]}}
+                        for item in content
+                    ],
                 },
             }],
         })

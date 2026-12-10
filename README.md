@@ -248,7 +248,7 @@ python main.py
 | 质量  | `quality`    | `low` / `medium` / `high` / `xhigh` / `max`，选「自动」时不发送 |
 | 复杂度 | `complexity` | gpt-image-2.6 的新参数，选「默认」时不发送                          |
 | 数量  | `n`          | 默认 1                                                  |
-| 格式  | `output_format` / `background` | 仅 gpt-image；PNG / WebP / GIF，透明时 `background=transparent` |
+| 格式  | gpt-image：`output_format` / `background`；Gemini：`background` / `task` | gpt-image 用 PNG / WebP / GIF；Gemini 用普通 PNG / 透明 PNG / 图层分解 / 分层 SVG |
 | GIF 帧数 | `frame_count` | 1–16，仅 GIF                                            |
 | 每帧时长 | `frame_duration_ms` | 20–2000 毫秒，仅 GIF                                 |
 | 风格  | 无            | 在提示词末尾追加一句风格描述                                        |
@@ -261,6 +261,34 @@ python main.py
 `generationConfig.imageConfig` 里。复杂度在 Interactions 里转成 `thinking_level`，
 在 GenerateContent 里转成 `thinkingConfig.thinkingLevel`；质量不会发送，一次多张会同时发多次请求。
 Nano Banana 3 的输出默认是 PNG，支持参考图和多轮编辑。
+
+### Nano Banana 3 的透明、图层和 SVG
+
+选中 Google Gemini 服务商后，「格式」菜单会多出四个选项（需要 `gemini-nano-banana-3` 才支持这些能力）：
+
+| 选项 | 行为 |
+| --- | --- |
+| 普通 PNG | 不透明背景，普通单张图 |
+| 透明 PNG | 强制 RGBA 透明背景；卡片和缩略图里透明区域显示棋盘格 |
+| 图层分解 | 返回 3–6 个全画布 PNG：第 1 张是去掉前景后的背景，其余是各前景元素；需要先加一张参考图 |
+| 分层 SVG | 返回一个可编辑的分层 SVG，以及一张扁平化 PNG 预览 |
+
+对应请求：
+
+* **透明背景**
+  * Interactions：`response_format.background = "transparent"`、`mime_type = "image/png"`
+  * GenerateContent：`imageConfig.background = "TRANSPARENT"`、`imageConfig.imageOutputOptions.mimeType = "image/png"`
+* **图层分解**
+  * 没有单独的 task 参数，靠提示词驱动。程序会自动在提示词末尾追加一段要求，
+    按原像素坐标拆成 3–6 个全画布图层；因此必须提供参考图。
+  * Interactions/GenerateContent 都设置 `mime_type`/`imageOutputOptions.mimeType` 为 PNG，
+    并且不强制透明背景，避免底层背景也被抠掉。
+* **分层 SVG**
+  * Interactions：`generation_config.image_config.task = "svg_layering"`
+  * GenerateContent：`imageConfig.task = "SVG_LAYERING"`
+  * 响应里会同时有 `image/svg+xml` 和 `image/png` 两张，程序会都保存下来。
+
+图层分解和 SVG 可能比普通出图慢，服务商超时可以调到 300 秒以上。
 
 `xhigh`、`max` 和 `complexity` 是 gpt-image-2.6 才有的，发给旧模型会被接口拒绝。
 

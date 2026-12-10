@@ -54,21 +54,43 @@ COMPLEXITIES = [
     {"id": "high", "label": "高", "short": "复杂度 高", "hint": "high"},
 ]
 
-# 输出格式：只对 gpt-image 系列显示，请求里用 output_format / background 表达
+# 输出格式：gpt-image 用 output_format / background 表达；Gemini 用 background / task 表达
 FORMATS = [
-    {"id": "png", "label": "PNG", "short": "PNG", "hint": "不透明背景",
+    {"id": "png", "family": "gpt", "label": "PNG", "short": "PNG", "hint": "不透明背景",
      "output": "png", "transparent": False, "frames": False},
-    {"id": "png-transparent", "label": "透明 PNG", "short": "透明 PNG", "hint": "背景透明",
+    {"id": "png-transparent", "family": "gpt", "label": "透明 PNG", "short": "透明 PNG", "hint": "背景透明",
      "output": "png", "transparent": True, "frames": False},
-    {"id": "webp", "label": "WebP", "short": "WebP", "hint": "不透明背景",
+    {"id": "webp", "family": "gpt", "label": "WebP", "short": "WebP", "hint": "不透明背景",
      "output": "webp", "transparent": False, "frames": False},
-    {"id": "webp-transparent", "label": "透明 WebP", "short": "透明 WebP", "hint": "背景透明",
+    {"id": "webp-transparent", "family": "gpt", "label": "透明 WebP", "short": "透明 WebP", "hint": "背景透明",
      "output": "webp", "transparent": True, "frames": False},
-    {"id": "gif", "label": "GIF 动画", "short": "GIF", "hint": "动态 GIF",
+    {"id": "gif", "family": "gpt", "label": "GIF 动画", "short": "GIF", "hint": "动态 GIF",
      "output": "gif", "transparent": False, "frames": True},
-    {"id": "gif-transparent", "label": "透明 GIF", "short": "透明 GIF", "hint": "动态、背景透明",
+    {"id": "gif-transparent", "family": "gpt", "label": "透明 GIF", "short": "透明 GIF", "hint": "动态、背景透明",
      "output": "gif", "transparent": True, "frames": True},
 ]
+
+# Nano Banana 3 / Gemini 的输出模式；和 gpt-image 的格式分开，界面上按服务商类型显示
+GEMINI_FORMATS = [
+    {"id": "gemini-png", "family": "gemini", "mode": "png",
+     "label": "普通 PNG", "short": "PNG", "hint": "不透明背景"},
+    {"id": "gemini-transparent", "family": "gemini", "mode": "transparent",
+     "label": "透明 PNG", "short": "透明 PNG", "hint": "RGBA 透明背景"},
+    {"id": "gemini-layers", "family": "gemini", "mode": "layers",
+     "label": "图层分解", "short": "图层", "hint": "Nano Banana 3：3–6 个全画布 PNG"},
+    {"id": "gemini-svg", "family": "gemini", "mode": "svg",
+     "label": "分层 SVG", "short": "SVG", "hint": "Nano Banana 3：可编辑 SVG + PNG 预览"},
+]
+FORMATS += GEMINI_FORMATS
+
+LAYER_DECOMPOSITION_PROMPT = (
+    "Decompose the provided image into 3 to 6 full-canvas registered layers. "
+    "Keep every element at its exact original pixel coordinates and scale; do not "
+    "re-center, enlarge, or crop any layer. Return layer 0 as the fully inpainted "
+    "background with foreground subjects and text removed, then each foreground "
+    "subject, prop, or text as a separate transparent RGBA PNG layer at its original "
+    "position, in z-order."
+)
 
 MAX_FRAMES = 16
 MIN_FRAME_DURATION_MS = 20
